@@ -6,6 +6,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from backend.security.prompt_detector import detect_prompt_injection
+from backend.security.pii_detector import detect_pii
+from backend.security.policy_engine import evaluate_policy
 
 
 # --------------------------------------------------
@@ -15,7 +17,7 @@ from backend.security.prompt_detector import detect_prompt_injection
 class PromptScanRoute(APIRoute):
     """
     Converts FastAPI's default request validation errors
-    (HTTP 422) into our team's standard HTTP 400 response.
+    (HTTP 422) into our standard HTTP 400 response.
     """
 
     def get_route_handler(self):
@@ -70,33 +72,45 @@ class PromptScanRequest(BaseModel):
 @router.post("/api/scan/prompt")
 def scan_prompt(request: PromptScanRequest):
     """
-    Scan a user prompt for prompt-injection attempts.
+    Scan prompts for prompt injection and personally
+    identifiable information.
 
     Workflow:
-        1. Validate the incoming prompt.
-        2. Detect possible prompt-injection threats.
-        3. Send findings to the policy engine.
-        4. Return the standard API response.
+        1. Validate the prompt.
+        2. Detect prompt-injection threats.
+        3. Detect PII and return masked values only.
+        4. Combine security findings.
+        5. Evaluate findings using the shared Policy Engine.
+        6. Return the standard API response.
     """
 
     try:
         # Step 1: Detect prompt-injection threats.
         detector_result = detect_prompt_injection(request.prompt)
 
-        # Step 2: Import and call the shared policy engine.
-        # Importing here allows this router to load even while
-        # the policy engine is still being implemented.
-        from backend.security.policy_engine import evaluate_policy
+        # Step 2: Detect PII.
+        pii_result = detect_pii(request.prompt)
 
-        policy_result = evaluate_policy(detector_result["findings"])
+        # Step 3: Combine both detector findings.
+        combined_findings = (
+            detector_result["findings"]
+            + pii_result["findings"]
+        )
 
-        # Step 3: Build the approved success response.
+        # Step 4: Evaluate all findings using Policy Engine.
+        policy_result = evaluate_policy(combined_findings)
+
+        # Step 5: Preserve prompt-injection classification.
+        # PII detection alone does not mean the prompt is malicious.
+        classification = detector_result["classification"]
+
+        # Step 6: Return standard success response.
         return {
             "success": True,
             "data": {
-                "classification": detector_result["classification"],
+                "classification": classification,
                 "risk_score": policy_result["risk_score"],
-                "findings": detector_result["findings"],
+                "findings": combined_findings,
                 "decision": policy_result["decision"],
             },
             "error": None,
