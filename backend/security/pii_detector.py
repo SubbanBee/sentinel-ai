@@ -1,9 +1,10 @@
 ## Dhanu
+
 """
 Conservative PII detection for Sentinel AI.
 
 Detects email addresses and phone numbers.
-Sensitive values are always masked before being returned.
+Sensitive values are masked before being returned.
 
 Limitations:
 - Regex detection cannot identify every possible PII value.
@@ -18,13 +19,15 @@ EMAIL_PATTERN = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )
 
+# Supports common phone formats with spaces, dots, hyphens,
+# parentheses and an optional international prefix.
 PHONE_PATTERN = re.compile(
-    r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)"
+    r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)"
 )
 
 
 def _mask_email(email: str) -> str:
-    """Mask the email's local part while preserving its domain."""
+    """Mask the email local part while preserving its domain."""
     local, domain = email.split("@", 1)
 
     if len(local) == 1:
@@ -49,48 +52,52 @@ def detect_pii(text: str) -> dict:
     """
     Detect email addresses and phone numbers.
 
-    Returns only masked values. Does not classify the entire
-    request as safe or malicious.
+    Returns masked findings only.
+    Raises TypeError when input is not a string.
+    Does not classify the entire request as safe or malicious.
     """
-    if not isinstance(text, str) or not text.strip():
-        return {
-            "detected": False,
-            "findings": []
-        }
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
 
     findings = []
     email_spans = []
 
+    # Detect emails first so phone detection can skip overlapping matches.
     for match in EMAIL_PATTERN.finditer(text):
         email_spans.append(match.span())
 
         findings.append({
             "type": "EMAIL",
             "masked_value": _mask_email(match.group()),
-            "severity": "MEDIUM"
+            "severity": "MEDIUM",
+            "description": "Email address detected and masked."
         })
 
+    # Detect phone numbers.
     for match in PHONE_PATTERN.finditer(text):
         start, end = match.span()
 
-        # Do not detect numbers inside an already detected email.
-        if any(
+        # Skip any match that overlaps a detected email.
+        overlaps_email = any(
             start < email_end and end > email_start
             for email_start, email_end in email_spans
-        ):
+        )
+
+        if overlaps_email:
             continue
 
         phone = match.group()
         digits = re.sub(r"\D", "", phone)
 
-        # Conservative phone-number length validation.
+        # Accept common international and local phone-number lengths.
         if not 10 <= len(digits) <= 15:
             continue
 
         findings.append({
             "type": "PHONE",
             "masked_value": _mask_phone(phone),
-            "severity": "MEDIUM"
+            "severity": "MEDIUM",
+            "description": "Phone number detected and masked."
         })
 
     return {

@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 ALLOWED_SOURCES = {"PROMPT", "DOCUMENT", "CHAT"}
+ALLOWED_CLASSIFICATIONS = {"SAFE", "SUSPICIOUS", "MALICIOUS"}
+ALLOWED_DECISIONS = {"ALLOW", "REVIEW", "BLOCK"}
 
 
 def _database_path() -> Path:
@@ -94,6 +96,13 @@ def initialize_database() -> None:
                 )
             """)
 
+            fts_exists = connection.execute("""
+                SELECT 1
+                FROM sqlite_master
+                WHERE type = 'table'
+                  AND name = ?
+            """, ("knowledge_chunks_fts",)).fetchone() is not None
+
             connection.execute("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks_fts
                 USING fts5(
@@ -103,6 +112,15 @@ def initialize_database() -> None:
                     content_rowid='id'
                 )
             """)
+
+            # Index existing chunks when the FTS5 table is first created.
+            if not fts_exists:
+                connection.execute("""
+                    INSERT INTO knowledge_chunks_fts(
+                        knowledge_chunks_fts
+                    )
+                    VALUES ('rebuild')
+                """)
 
             # Synchronize newly inserted knowledge chunks.
             connection.execute("""
@@ -193,11 +211,11 @@ def save_security_event(event: dict) -> int:
     if source not in ALLOWED_SOURCES:
         raise ValueError("Invalid event source")
 
-    if not isinstance(classification, str) or not classification.strip():
-        raise ValueError("classification must be a non-empty string")
+    if not isinstance(classification, str) or classification not in ALLOWED_CLASSIFICATIONS:
+        raise ValueError("Invalid event classification")
 
-    if not isinstance(decision, str) or not decision.strip():
-        raise ValueError("decision must be a non-empty string")
+    if not isinstance(decision, str) or decision not in ALLOWED_DECISIONS:
+        raise ValueError("Invalid event decision")
 
     if (
         isinstance(risk_score, bool)
