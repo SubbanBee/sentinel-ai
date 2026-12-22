@@ -2,10 +2,25 @@
 """Read-only retrieval from the shared SQLite FTS5 knowledge index."""
 
 import logging
+import re
 
 from backend.database.db import get_connection
 
 logger = logging.getLogger(__name__)
+
+MAX_RESULTS = 5
+
+
+def _prepare_fts_query(query: str) -> str:
+    """Convert user input into safely quoted FTS5 search terms."""
+    terms = re.findall(r"\w+", query, flags=re.UNICODE)
+
+    if not terms:
+        return ""
+
+    # Quote each term so FTS5 operators and special syntax
+    # are treated as ordinary search terms.
+    return " ".join(f'"{term}"' for term in terms)
 
 
 def retrieve_context(query: str) -> list[dict]:
@@ -14,9 +29,14 @@ def retrieve_context(query: str) -> list[dict]:
 
     Returns:
         List of dictionaries containing id, content, source, and score.
+        Returns at most MAX_RESULTS chunks.
     """
-
     if not isinstance(query, str) or not query.strip():
+        return []
+
+    fts_query = _prepare_fts_query(query)
+
+    if not fts_query:
         return []
 
     connection = None
@@ -36,8 +56,9 @@ def retrieve_context(query: str) -> list[dict]:
                 ON knowledge_chunks_fts.rowid = knowledge_chunks.id
             WHERE knowledge_chunks_fts MATCH ?
             ORDER BY bm25(knowledge_chunks_fts) ASC
+            LIMIT ?
             """,
-            (query.strip(),)
+            (fts_query, MAX_RESULTS)
         ).fetchall()
 
         return [

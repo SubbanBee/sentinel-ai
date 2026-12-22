@@ -1,4 +1,4 @@
-
+﻿
 import pytest
 
 from backend.database import db
@@ -86,3 +86,46 @@ def test_retrieval_does_not_modify_database(database):
     after = len(retrieve_context("machine"))
 
     assert before == after
+
+
+def test_retrieval_respects_maximum_result_limit(database):
+    connection = db.get_connection()
+
+    try:
+        connection.executemany(
+            """
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+            """,
+            [
+                (i, f"Machine learning documentation number {i}", "ML.pdf")
+                for i in range(4, 12)
+            ]
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    results = retrieve_context("machine learning")
+
+    assert len(results) <= 5
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        '"',
+        "AND OR NOT",
+        "machine NEAR/",
+        ")(*&^%$#@!",
+        "machine OR",
+    ]
+)
+def test_retrieval_handles_special_fts_input(database, query):
+    results = retrieve_context(query)
+
+    assert isinstance(results, list)
+
+
+def test_retrieval_handles_punctuation_only_query(database):
+    assert retrieve_context("!@#$%^&*()") == []
