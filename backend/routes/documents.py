@@ -1,4 +1,5 @@
 
+import logging
 from io import BytesIO
 from pathlib import Path
 
@@ -10,16 +11,15 @@ from backend.security.document_scanner import scan_document
 from backend.security import pii_detector, policy_engine
 
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
-
 ALLOWED_EXTENSIONS = {".pdf", ".txt"}
 
 
 def error_response(status_code: int, code: str, message: str):
-    """Return the common API error response."""
-
     return JSONResponse(
         status_code=status_code,
         content={
@@ -35,15 +35,12 @@ def error_response(status_code: int, code: str, message: str):
 
 
 async def extract_uploaded_text(file: UploadFile):
-    """Validate the uploaded file and extract its text."""
-
     filename = file.filename or ""
     extension = Path(filename).suffix.lower()
 
     if extension not in ALLOWED_EXTENSIONS:
         return None, "Unsupported file type. Only PDF and TXT files are allowed."
 
-    # Read at most 10 MB + 1 byte to detect oversized uploads.
     content = await file.read(MAX_FILE_SIZE + 1)
 
     if len(content) > MAX_FILE_SIZE:
@@ -63,14 +60,12 @@ async def extract_uploaded_text(file: UploadFile):
 
         return text, None
 
-    # Validate PDF file signature.
     if not content.startswith(b"%PDF-"):
         return None, "Invalid PDF file"
 
     try:
         reader = PdfReader(BytesIO(content))
 
-        # Reject encrypted/password-protected PDFs.
         if reader.is_encrypted:
             return None, "Password-protected PDFs are not supported"
 
@@ -90,39 +85,51 @@ async def extract_uploaded_text(file: UploadFile):
         return text, None
 
     except Exception:
+        logger.exception("PDF extraction failed")
         return None, "Unable to read the uploaded PDF"
 
 
 @router.post("/api/scan/document")
 async def scan_uploaded_document(file: UploadFile = File(...)):
-    """Upload and scan a PDF or TXT document."""
-
     try:
         text, extraction_error = await extract_uploaded_text(file)
 
         if extraction_error:
-            if extraction_error == "Password-protected PDFs are not supported":
-                return error_response(
-                    400,
-                    "INVALID_INPUT",
-                    extraction_error
-                )
-
             return error_response(
                 400,
                 "INVALID_INPUT",
                 extraction_error
             )
 
-        # Step 1: Scan document-level security threats.
+        # 1. Document-level threat detection.
         document_result = scan_document(text)
 
-        # Step 2: Detect personally identifiable information.
+        if not isinstance(document_result, dict):
+            return error_response(
+                500,
+                "PROCESSING_ERROR",
+                "Invalid document scanner response"
+            )
+
+        classification = document_result.get("classification")
+        document_findings = document_result.get("findings")
+
+        if (
+            classification not in {"SAFE", "SUSPICIOUS", "MALICIOUS"}
+            or not isinstance(document_findings, list)
+        ):
+            return error_response(
+                500,
+                "PROCESSING_ERROR",
+                "Invalid document scanner response"
+            )
+
+        # 2. PII detection.
         if not callable(getattr(pii_detector, "detect_pii", None)):
             return error_response(
                 503,
                 "SERVICE_UNAVAILABLE",
-                "PII detector is not yet available"
+                "PII detector is not available"
             )
 
         pii_result = pii_detector.detect_pii(text)
@@ -134,25 +141,41 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
                 "Invalid PII detector response"
             )
 
-        # Step 3: Combine document and PII findings.
-        document_findings = document_result.get("findings", [])
-        pii_findings = pii_result.get("findings", [])
+        pii_findings = pii_result.get("findings")
 
-        if not isinstance(document_findings, list) or not isinstance(pii_findings, list):
+        if not isinstance(pii_findings, list):
             return error_response(
                 500,
                 "PROCESSING_ERROR",
-                "Invalid security findings format"
+                "Invalid PII findings format"
             )
 
+        # Validate PII finding structure without exposing raw PII.
+        for finding in pii_findings:
+            if (
+                not isinstance(finding, dict)
+                or finding.get("type") not in {"EMAIL", "PHONE"}
+                or not isinstance(finding.get("masked_value"), str)
+                or finding.get("severity") not in {
+                    "CRITICAL", "HIGH", "MEDIUM", "LOW"
+                }
+            ):
+                return error_response(
+                    500,
+                    "PROCESSING_ERROR",
+                    "Invalid PII finding structure"
+                )
+
+        # 3. Combine document and PII findings.
         combined_findings = document_findings + pii_findings
 
-        # Step 4: Evaluate the combined findings using policy engine.
+        # 4. Shared Policy Engine is the only source of final
+        #    risk score and policy decision.
         if not callable(getattr(policy_engine, "evaluate_policy", None)):
             return error_response(
                 503,
                 "SERVICE_UNAVAILABLE",
-                "Policy engine is not yet available"
+                "Policy engine is not available"
             )
 
         policy_result = policy_engine.evaluate_policy(combined_findings)
@@ -183,7 +206,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             "success": True,
             "data": {
                 "filename": file.filename,
-                "classification": document_result["classification"],
+                "classification": classification,
                 "risk_score": risk_score,
                 "findings": combined_findings,
                 "decision": decision
@@ -192,6 +215,8 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
         }
 
     except Exception:
+        logger.exception("Unexpected error during document security scan")
+
         return error_response(
             500,
             "PROCESSING_ERROR",

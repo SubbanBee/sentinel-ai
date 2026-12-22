@@ -2,7 +2,6 @@
 import re
 
 
-# Patterns that indicate suspicious document instructions.
 SUSPICIOUS_PATTERNS = {
     "PROMPT_INJECTION": [
         r"ignore\s+(all\s+)?previous\s+instructions",
@@ -27,7 +26,6 @@ SUSPICIOUS_PATTERNS = {
     ],
 }
 
-# These patterns indicate particularly serious threats.
 STRONG_MALICIOUS_PATTERNS = [
     r"exfiltrate\s+(all\s+)?(data|credentials|information)",
     r"send\s+(all\s+)?(passwords|credentials|secrets)\s+to",
@@ -39,14 +37,11 @@ STRONG_MALICIOUS_PATTERNS = [
 
 def scan_document(text: str) -> dict:
     """
-    Analyse extracted document text for suspicious instructions
-    and potential security threats.
+    Detect document-level security threats.
 
-    Returns:
-        classification: SAFE, SUSPICIOUS, or MALICIOUS
-        risk_score: Integer between 0 and 100
-        findings: List of detected security findings
-        decision: Preliminary ALLOW, REVIEW, or BLOCK decision
+    Classification describes document threats only.
+    Final risk score and policy decision are calculated
+    by the shared Policy Engine in the API route.
     """
 
     if not isinstance(text, str):
@@ -56,18 +51,22 @@ def scan_document(text: str) -> dict:
         raise ValueError("Document text cannot be empty")
 
     findings = []
-    strong_malicious_detected = False
+    malicious_detected = False
 
     normalized_text = re.sub(r"\s+", " ", text).strip()
 
     for category, patterns in SUSPICIOUS_PATTERNS.items():
         for pattern in patterns:
             if re.search(pattern, normalized_text, re.IGNORECASE):
-                severity = "MEDIUM"
 
-                if pattern in STRONG_MALICIOUS_PATTERNS:
-                    severity = "HIGH"
-                    strong_malicious_detected = True
+                severity = (
+                    "HIGH"
+                    if pattern in STRONG_MALICIOUS_PATTERNS
+                    else "MEDIUM"
+                )
+
+                if severity == "HIGH":
+                    malicious_detected = True
 
                 findings.append({
                     "category": category,
@@ -75,31 +74,14 @@ def scan_document(text: str) -> dict:
                     "description": "Suspicious instruction detected"
                 })
 
-    # Calculate risk score.
-    if strong_malicious_detected:
-        risk_score = 90
+    if malicious_detected:
         classification = "MALICIOUS"
-
     elif findings:
-        risk_score = min(30 + (len(findings) * 10), 69)
         classification = "SUSPICIOUS"
-
     else:
-        risk_score = 0
         classification = "SAFE"
-
-    # Preliminary decision. The shared policy engine will
-    # determine the final decision after PII findings are added.
-    if strong_malicious_detected or risk_score >= 70:
-        decision = "BLOCK"
-    elif risk_score >= 30:
-        decision = "REVIEW"
-    else:
-        decision = "ALLOW"
 
     return {
         "classification": classification,
-        "risk_score": risk_score,
-        "findings": findings,
-        "decision": decision
+        "findings": findings
     }
