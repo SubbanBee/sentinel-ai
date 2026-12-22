@@ -14,9 +14,11 @@ function SecurityLogs() {
     try {
       const data = await getSecurityLogs(100);
       setLogs(data.logs || []);
-    } catch (err) {
-      setError(err.message);
-    } finally {
+    } catch{
+  setError(
+    "Security logs are temporarily unavailable. Please try again later."
+  );
+} finally {
       setLoading(false);
     }
   }
@@ -30,11 +32,13 @@ function SecurityLogs() {
           setLogs(data.logs || []);
         }
       })
-      .catch((err) => {
-        if (active) {
-          setError(err.message);
-        }
-      })
+      .catch(() => {
+  if (active) {
+    setError(
+      "Security logs are temporarily unavailable. Please try again later."
+    );
+  }
+})
       .finally(() => {
         if (active) {
           setLoading(false);
