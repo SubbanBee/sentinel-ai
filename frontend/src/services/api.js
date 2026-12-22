@@ -1,7 +1,10 @@
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
 async function apiRequest(endpoint, options = {}) {
+  if (!API_BASE_URL) {
+    throw new Error("Backend API URL is not configured.");
+  }
   try {
     const response = await fetch(`${API_BASE_URL}${endpoint}`, options);
     const result = await response.json();
