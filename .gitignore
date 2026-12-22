@@ -1,1 +1,3 @@
-.env 
+# Local environment variables
+.env
+backend/.env
