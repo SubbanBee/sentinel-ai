@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import JSONResponse
 from pypdf import PdfReader
 
+from backend.database import db
 from backend.security.document_scanner import scan_document
 from backend.security import pii_detector, policy_engine
 
@@ -17,6 +18,7 @@ router = APIRouter()
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
 ALLOWED_EXTENSIONS = {".pdf", ".txt"}
+CHUNK_SIZE = 1000
 
 
 def error_response(status_code: int, code: str, message: str):
@@ -28,9 +30,9 @@ def error_response(status_code: int, code: str, message: str):
             "error": {
                 "code": code,
                 "message": message,
-                "details": {}
-            }
-        }
+                "details": {},
+            },
+        },
     )
 
 
@@ -89,6 +91,106 @@ async def extract_uploaded_text(file: UploadFile):
         return None, "Unable to read the uploaded PDF"
 
 
+def redact_pii(text: str) -> str:
+    """
+    Redact email addresses and valid phone numbers from document text.
+    Uses the same patterns as the shared PII detector.
+    """
+    email_pattern = getattr(pii_detector, "EMAIL_PATTERN", None)
+    phone_pattern = getattr(pii_detector, "PHONE_PATTERN", None)
+
+    if email_pattern is None or phone_pattern is None:
+        raise RuntimeError("PII redaction patterns are unavailable")
+
+    replacements = []
+    email_spans = []
+
+    for match in email_pattern.finditer(text):
+        email_spans.append(match.span())
+        replacements.append(
+            (match.start(), match.end(), "[REDACTED_EMAIL]")
+        )
+
+    for match in phone_pattern.finditer(text):
+        start, end = match.span()
+
+        overlaps_email = any(
+            start < email_end and end > email_start
+            for email_start, email_end in email_spans
+        )
+
+        if overlaps_email:
+            continue
+
+        digits = "".join(
+            character for character in match.group()
+            if character.isdigit()
+        )
+
+        if 10 <= len(digits) <= 15:
+            replacements.append(
+                (start, end, "[REDACTED_PHONE]")
+            )
+
+    # Replace from right to left so earlier positions remain valid.
+    redacted_text = text
+
+    for start, end, replacement in sorted(
+        replacements,
+        key=lambda item: item[0],
+        reverse=True,
+    ):
+        redacted_text = (
+            redacted_text[:start]
+            + replacement
+            + redacted_text[end:]
+        )
+
+    return redacted_text
+
+
+def split_into_chunks(
+    text: str,
+    max_chars: int | None = None,
+) -> list[str]:
+    """Split text into word-aware chunks."""
+    if max_chars is None:
+        max_chars = CHUNK_SIZE
+
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+
+    words = text.split()
+    chunks = []
+    current_chunk = ""
+
+    for word in words:
+        if len(word) > max_chars:
+            if current_chunk:
+                chunks.append(current_chunk)
+                current_chunk = ""
+
+            for start in range(0, len(word), max_chars):
+                chunks.append(word[start:start + max_chars])
+
+            continue
+
+        candidate = f"{current_chunk} {word}".strip()
+
+        if len(candidate) <= max_chars:
+            current_chunk = candidate
+        else:
+            if current_chunk:
+                chunks.append(current_chunk)
+
+            current_chunk = word
+
+    if current_chunk:
+        chunks.append(current_chunk)
+
+    return chunks
+
+
 @router.post("/api/scan/document")
 async def scan_uploaded_document(file: UploadFile = File(...)):
     try:
@@ -98,7 +200,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 400,
                 "INVALID_INPUT",
-                extraction_error
+                extraction_error,
             )
 
         # 1. Document-level threat detection.
@@ -108,7 +210,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 500,
                 "PROCESSING_ERROR",
-                "Invalid document scanner response"
+                "Invalid document scanner response",
             )
 
         classification = document_result.get("classification")
@@ -121,7 +223,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 500,
                 "PROCESSING_ERROR",
-                "Invalid document scanner response"
+                "Invalid document scanner response",
             )
 
         # 2. PII detection.
@@ -129,7 +231,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 503,
                 "SERVICE_UNAVAILABLE",
-                "PII detector is not available"
+                "PII detector is not available",
             )
 
         pii_result = pii_detector.detect_pii(text)
@@ -138,7 +240,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 500,
                 "PROCESSING_ERROR",
-                "Invalid PII detector response"
+                "Invalid PII detector response",
             )
 
         pii_findings = pii_result.get("findings")
@@ -147,34 +249,36 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 500,
                 "PROCESSING_ERROR",
-                "Invalid PII findings format"
+                "Invalid PII findings format",
             )
 
-        # Validate PII finding structure without exposing raw PII.
         for finding in pii_findings:
             if (
                 not isinstance(finding, dict)
                 or finding.get("type") not in {"EMAIL", "PHONE"}
                 or not isinstance(finding.get("masked_value"), str)
                 or finding.get("severity") not in {
-                    "CRITICAL", "HIGH", "MEDIUM", "LOW"
+                    "CRITICAL",
+                    "HIGH",
+                    "MEDIUM",
+                    "LOW",
                 }
             ):
                 return error_response(
                     500,
                     "PROCESSING_ERROR",
-                    "Invalid PII finding structure"
+                    "Invalid PII finding structure",
                 )
 
         # 3. Combine document and PII findings.
         combined_findings = document_findings + pii_findings
 
-        # 4. Shared Policy Engine calculates risk score and decision.
+        # 4. Shared Policy Engine makes the initial decision.
         if not callable(getattr(policy_engine, "evaluate_policy", None)):
             return error_response(
                 503,
                 "SERVICE_UNAVAILABLE",
-                "Policy engine is not available"
+                "Policy engine is not available",
             )
 
         policy_result = policy_engine.evaluate_policy(combined_findings)
@@ -183,7 +287,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 500,
                 "PROCESSING_ERROR",
-                "Invalid policy engine response"
+                "Invalid policy engine response",
             )
 
         decision = policy_result.get("decision")
@@ -198,13 +302,53 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             return error_response(
                 500,
                 "PROCESSING_ERROR",
-                "Invalid policy decision or risk score"
+                "Invalid policy decision or risk score",
             )
 
-        # 5. Strict document security rule:
-        # MALICIOUS documents must always be blocked.
+        # 5. Security override:
+        # MALICIOUS documents must NEVER be ingested,
+        # even if the Policy Engine returns ALLOW.
         if classification == "MALICIOUS":
             decision = "BLOCK"
+
+        # 6. Only ALLOW documents can enter the knowledge base.
+        ingestion_result = {
+            "status": "SKIPPED",
+            "chunks_inserted": 0,
+        }
+
+        if decision == "ALLOW":
+            # Redact original document text before chunking.
+            redacted_text = redact_pii(text)
+
+            chunks_text = split_into_chunks(redacted_text)
+
+            knowledge_chunks = [
+                {
+                    "content": chunk,
+                    "source": file.filename or "uploaded_document",
+                }
+                for chunk in chunks_text
+                if chunk.strip()
+            ]
+
+            if knowledge_chunks:
+                inserted_ids = db.insert_knowledge_chunks(
+                    knowledge_chunks
+                )
+
+                if (
+                    not isinstance(inserted_ids, list)
+                    or len(inserted_ids) != len(knowledge_chunks)
+                ):
+                    raise RuntimeError(
+                        "Knowledge ingestion returned an invalid result"
+                    )
+
+                ingestion_result = {
+                    "status": "INGESTED",
+                    "chunks_inserted": len(inserted_ids),
+                }
 
         return {
             "success": True,
@@ -213,16 +357,19 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
                 "classification": classification,
                 "risk_score": risk_score,
                 "findings": combined_findings,
-                "decision": decision
+                "decision": decision,
+                "knowledge_ingestion": ingestion_result,
             },
-            "error": None
+            "error": None,
         }
 
     except Exception:
-        logger.exception("Unexpected error during document security scan")
+        logger.exception(
+            "Unexpected error during document security scan"
+        )
 
         return error_response(
             500,
             "PROCESSING_ERROR",
-            "An error occurred while scanning the document"
+            "An error occurred while scanning the document",
         )
