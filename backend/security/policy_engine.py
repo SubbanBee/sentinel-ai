@@ -1,4 +1,3 @@
-
 SEVERITY_POINTS = {
     "CRITICAL": 50,
     "HIGH": 35,
@@ -13,6 +12,7 @@ def evaluate_policy(findings: list[dict]) -> dict:
 
     risk_score = 0
     reasons = []
+    has_high_severity = False
 
     for finding in findings:
         if not isinstance(finding, dict):
@@ -25,12 +25,19 @@ def evaluate_policy(findings: list[dict]) -> dict:
 
         risk_score += SEVERITY_POINTS[severity]
 
+        if severity == "HIGH":
+            has_high_severity = True
+
         description = finding.get("description", "")
-        reasons.append(description or f"{severity} severity finding detected")
+        reasons.append(
+            description or f"{severity} severity finding detected"
+        )
 
     risk_score = min(risk_score, 100)
 
-    if risk_score >= 70:
+    if has_high_severity:
+        decision = "BLOCK"
+    elif risk_score >= 70:
         decision = "BLOCK"
     elif risk_score >= 30:
         decision = "REVIEW"
