@@ -345,3 +345,208 @@ def test_insert_knowledge_chunks_rejects_invalid_content(database):
 
 def test_insert_knowledge_chunks_empty_list(database):
     assert db.insert_knowledge_chunks([]) == []
+
+
+def test_healthy_fts_index_is_not_rebuilt(database, monkeypatch):
+    rebuild_called = False
+    original_rebuild = db._rebuild_fts5_index
+
+    def track_rebuild(connection):
+        nonlocal rebuild_called
+        rebuild_called = True
+        original_rebuild(connection)
+
+    monkeypatch.setattr(db, "_rebuild_fts5_index", track_rebuild)
+
+    db.initialize_database()
+
+    assert rebuild_called is False
+
+
+def test_existing_empty_fts_index_is_recovered(database):
+    db.insert_knowledge_chunks([
+        {
+            "content": "Sentinel recovery searchable content",
+            "source": "recovery.txt"
+        }
+    ])
+
+    connection = db.get_connection()
+    try:
+        connection.execute("""
+            INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts)
+            VALUES ('delete-all')
+        """)
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    results = retrieve_context("recovery searchable")
+
+    assert len(results) == 1
+    assert results[0]["content"] == "Sentinel recovery searchable content"
+    assert results[0]["source"] == "recovery.txt"
+
+
+def test_stale_fts_index_is_recovered(database):
+    db.insert_knowledge_chunks([
+        {
+            "content": "Original searchable database content",
+            "source": "original.txt"
+        }
+    ])
+
+    connection = db.get_connection()
+    try:
+        # Temporarily remove synchronization triggers to simulate stale data.
+        connection.execute("DROP TRIGGER knowledge_chunks_au")
+
+        connection.execute("""
+            UPDATE knowledge_chunks
+            SET content = ?, source = ?
+            WHERE id = ?
+        """, (
+            "Replacement searchable recovery content",
+            "replacement.txt",
+            1
+        ))
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    results = retrieve_context("replacement searchable recovery")
+
+    assert len(results) == 1
+    assert results[0]["content"] == "Replacement searchable recovery content"
+    assert results[0]["source"] == "replacement.txt"
+
+
+def test_empty_knowledge_table_initializes_successfully(tmp_path, monkeypatch):
+    test_path = tmp_path / "empty_knowledge.db"
+    monkeypatch.setenv("DATABASE_PATH", str(test_path))
+
+    db.initialize_database()
+    db.initialize_database()
+
+    connection = db.get_connection()
+    try:
+        chunk_count = connection.execute(
+            "SELECT COUNT(*) FROM knowledge_chunks"
+        ).fetchone()[0]
+
+        fts_exists = connection.execute("""
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'knowledge_chunks_fts'
+        """).fetchone()
+
+        assert chunk_count == 0
+        assert fts_exists is not None
+    finally:
+        connection.close()
+
+
+def test_fts_triggers_work_after_recovery(database):
+    db.insert_knowledge_chunks([
+        {
+            "content": "Original recovery trigger content",
+            "source": "trigger.txt"
+        }
+    ])
+
+    connection = db.get_connection()
+    try:
+        connection.execute("DROP TRIGGER knowledge_chunks_au")
+        connection.execute("""
+            UPDATE knowledge_chunks
+            SET content = ?
+            WHERE id = ?
+        """, ("Updated recovery trigger content", 1))
+        connection.commit()
+    finally:
+        connection.close()
+
+    # Initialization should recover the stale index and recreate the trigger.
+    db.initialize_database()
+
+    connection = db.get_connection()
+    try:
+        connection.execute("""
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+        """, (2, "New trigger insertion content", "new.txt"))
+
+        connection.execute("""
+            UPDATE knowledge_chunks
+            SET content = ?
+            WHERE id = ?
+        """, ("Modified trigger insertion content", 2))
+
+        connection.execute(
+            "DELETE FROM knowledge_chunks WHERE id = ?",
+            (2,)
+        )
+        connection.commit()
+
+        old_results = connection.execute("""
+            SELECT rowid FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+        """, ("original",)).fetchall()
+
+        updated_results = connection.execute("""
+            SELECT rowid FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+        """, ("updated",)).fetchall()
+
+        deleted_results = connection.execute("""
+            SELECT rowid FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+        """, ("modified",)).fetchall()
+
+        assert old_results == []
+        assert len(updated_results) == 1
+        assert deleted_results == []
+    finally:
+        connection.close()
+
+
+def test_retrieval_returns_chunks_after_fts_recovery(database):
+    inserted_ids = db.insert_knowledge_chunks([
+        {
+            "content": "Sentinel knowledge recovery verification",
+            "source": "verification.pdf"
+        }
+    ])
+
+    connection = db.get_connection()
+    try:
+        connection.execute("DROP TRIGGER knowledge_chunks_au")
+        connection.execute("""
+            UPDATE knowledge_chunks
+            SET content = ?
+            WHERE id = ?
+        """, (
+            "Sentinel knowledge recovery verification completed",
+            inserted_ids[0]
+        ))
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    results = retrieve_context("recovery verification completed")
+
+    match = next(
+        (item for item in results if item["id"] == inserted_ids[0]),
+        None
+    )
+
+    assert match is not None
+    assert match["content"] == (
+        "Sentinel knowledge recovery verification completed"
+    )
+    assert match["source"] == "verification.pdf"
