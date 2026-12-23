@@ -28,6 +28,32 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_SOURCES = {"PROMPT", "DOCUMENT", "CHAT"}
 
 
+def _rebuild_fts5_index(connection: sqlite3.Connection) -> None:
+    """Rebuild the external-content FTS5 index from its source table."""
+    connection.execute("""
+        INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts)
+        VALUES ('rebuild')
+    """)
+
+
+def _check_fts5_integrity(connection: sqlite3.Connection) -> None:
+    """Verify FTS5 index consistency against the external content table."""
+    connection.execute("""
+        INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts, rank)
+        VALUES ('integrity-check', 1)
+    """)
+
+
+def _is_fts5_integrity_error(error: sqlite3.DatabaseError) -> bool:
+    """Identify FTS5 external-content inconsistency errors only."""
+    error_code = getattr(error, "sqlite_errorcode", None)
+    return error_code in {
+        getattr(sqlite3, "SQLITE_CORRUPT", 11),
+        getattr(sqlite3, "SQLITE_CORRUPT_VTAB", 267),
+    }
+
+
+
 def _database_path() -> Path:
     """Return configured database path, relative to project root if needed."""
     configured_path = os.getenv("DATABASE_PATH")
@@ -93,6 +119,13 @@ def initialize_database() -> None:
                     source TEXT NOT NULL
                 )
             """)
+
+            fts_index_exists = connection.execute(
+                """
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'knowledge_chunks_fts'
+                """
+            ).fetchone() is not None
 
             connection.execute("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks_fts
@@ -164,6 +197,25 @@ def initialize_database() -> None:
                     );
                 END
             """)
+
+            # Build the index when the FTS5 table is first created.
+            if not fts_index_exists:
+                _rebuild_fts5_index(connection)
+
+            # Verify existing indexes and recover only from FTS5 inconsistency.
+            try:
+                _check_fts5_integrity(connection)
+            except sqlite3.DatabaseError as error:
+                if not _is_fts5_integrity_error(error):
+                    raise
+
+                logger.warning(
+                    "FTS5 index inconsistency detected; rebuilding the index."
+                )
+                _rebuild_fts5_index(connection)
+
+                # A failure here must propagate; do not silently accept recovery.
+                _check_fts5_integrity(connection)
 
     except sqlite3.Error:
         logger.exception("Database initialization failed")

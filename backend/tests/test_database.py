@@ -271,3 +271,231 @@ def test_security_events_are_separate_from_chunks(database):
         assert chunk_count == 0
     finally:
         connection.close()
+
+
+def test_healthy_fts_index_is_not_rebuilt(database, monkeypatch):
+    rebuild_called = False
+
+    def track_rebuild(connection):
+        nonlocal rebuild_called
+        rebuild_called = True
+        raise AssertionError("Healthy index should not be rebuilt")
+
+    monkeypatch.setattr(db, "_rebuild_fts5_index", track_rebuild)
+
+    db.initialize_database()
+
+    assert rebuild_called is False
+
+
+def test_existing_empty_fts_index_is_recovered(database):
+    connection = db.get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+            """,
+            (1, "recovery searchable content", "recovery.txt")
+        )
+        connection.commit()
+
+        connection.execute(
+            """
+            INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts)
+            VALUES ('delete-all')
+            """
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    connection = db.get_connection()
+    try:
+        results = connection.execute(
+            """
+            SELECT rowid FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+            """,
+            ("searchable",)
+        ).fetchall()
+
+        assert len(results) == 1
+        assert results[0]["rowid"] == 1
+    finally:
+        connection.close()
+
+
+def test_stale_fts_index_is_recovered(database):
+    connection = db.get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+            """,
+            (1, "original searchable content", "original.txt")
+        )
+
+        connection.execute("DROP TRIGGER knowledge_chunks_au")
+
+        connection.execute(
+            """
+            UPDATE knowledge_chunks
+            SET content = ?, source = ?
+            WHERE id = ?
+            """,
+            ("replacement searchable recovery", "replacement.txt", 1)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    connection = db.get_connection()
+    try:
+        results = connection.execute(
+            """
+            SELECT rowid FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+            """,
+            ("replacement",)
+        ).fetchall()
+
+        assert len(results) == 1
+        assert results[0]["rowid"] == 1
+    finally:
+        connection.close()
+
+
+def test_empty_knowledge_table_initializes_successfully(tmp_path, monkeypatch):
+    test_path = tmp_path / "empty_database.db"
+    monkeypatch.setenv("DATABASE_PATH", str(test_path))
+
+    db.initialize_database()
+
+    connection = db.get_connection()
+    try:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM knowledge_chunks"
+        ).fetchone()[0]
+
+        assert count == 0
+        db._check_fts5_integrity(connection)
+    finally:
+        connection.close()
+
+
+def test_fts_triggers_work_after_recovery(database):
+    connection = db.get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+            """,
+            (1, "before recovery content", "before.txt")
+        )
+
+        connection.execute("DROP TRIGGER knowledge_chunks_au")
+
+        connection.execute(
+            """
+            UPDATE knowledge_chunks
+            SET content = ?, source = ?
+            WHERE id = ?
+            """,
+            ("after recovery content", "after.txt", 1)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    connection = db.get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+            """,
+            (2, "new trigger verification content", "new.txt")
+        )
+
+        connection.execute(
+            """
+            UPDATE knowledge_chunks
+            SET content = ?
+            WHERE id = ?
+            """,
+            ("updated trigger verification content", 2)
+        )
+
+        connection.commit()
+
+        results = connection.execute(
+            """
+            SELECT rowid FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+            """,
+            ("updated",)
+        ).fetchall()
+
+        assert len(results) == 1
+        assert results[0]["rowid"] == 2
+
+        connection.execute(
+            "DELETE FROM knowledge_chunks WHERE id = ?",
+            (2,)
+        )
+        connection.commit()
+
+        results = connection.execute(
+            """
+            SELECT rowid FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+            """,
+            ("updated",)
+        ).fetchall()
+
+        assert results == []
+    finally:
+        connection.close()
+
+
+def test_retrieval_returns_chunks_after_fts_recovery(database):
+    from backend.services.retrieval import retrieve_context
+
+    connection = db.get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+            """,
+            (1, "recovery verification completed successfully", "test.txt")
+        )
+        connection.commit()
+
+        connection.execute(
+            """
+            INSERT INTO knowledge_chunks_fts(knowledge_chunks_fts)
+            VALUES ('delete-all')
+            """
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    results = retrieve_context("recovery verification completed")
+
+    assert len(results) == 1
+    assert results[0]["id"] == 1
+    assert results[0]["source"] == "test.txt"
+    assert "successfully" in results[0]["content"]
