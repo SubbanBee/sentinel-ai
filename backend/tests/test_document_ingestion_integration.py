@@ -1,3 +1,4 @@
+
 import sqlite3
 
 import pytest
@@ -108,6 +109,49 @@ def test_block_document_is_not_inserted_into_database(real_database):
     assert data["knowledge_ingestion"]["status"] == "SKIPPED"
     assert data["knowledge_ingestion"]["chunks_inserted"] == 0
 
+    assert read_knowledge_chunks(real_database) == []
+
+
+def test_malicious_document_is_never_ingested_even_if_policy_allows(
+    real_database,
+    monkeypatch,
+):
+    # Simulate the scanner identifying the document as MALICIOUS.
+    monkeypatch.setattr(
+        documents,
+        "scan_document",
+        lambda text: {
+            "classification": "MALICIOUS",
+            "risk_score": 100,
+            "findings": [],
+        },
+    )
+
+    # Simulate the Policy Engine incorrectly returning ALLOW.
+    monkeypatch.setattr(
+        documents.policy_engine,
+        "evaluate_policy",
+        lambda findings: {
+            "decision": "ALLOW",
+            "risk_score": 0,
+            "reasons": [],
+        },
+    )
+
+    response = upload_txt(
+        "This document must never enter the knowledge base.",
+        "malicious.txt",
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()["data"]
+
+    assert data["decision"] == "BLOCK"
+    assert data["knowledge_ingestion"]["status"] == "SKIPPED"
+    assert data["knowledge_ingestion"]["chunks_inserted"] == 0
+
+    # Verify against the actual temporary SQLite database.
     assert read_knowledge_chunks(real_database) == []
 
 

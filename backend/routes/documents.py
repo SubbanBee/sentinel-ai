@@ -273,7 +273,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
         # 3. Combine document and PII findings.
         combined_findings = document_findings + pii_findings
 
-        # 4. Shared Policy Engine makes the final decision.
+        # 4. Shared Policy Engine makes the initial decision.
         if not callable(getattr(policy_engine, "evaluate_policy", None)):
             return error_response(
                 503,
@@ -305,7 +305,13 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
                 "Invalid policy decision or risk score",
             )
 
-        # 5. Only ALLOW documents can enter the knowledge base.
+        # 5. Security override:
+        # MALICIOUS documents must NEVER be ingested,
+        # even if the Policy Engine returns ALLOW.
+        if classification == "MALICIOUS":
+            decision = "BLOCK"
+
+        # 6. Only ALLOW documents can enter the knowledge base.
         ingestion_result = {
             "status": "SKIPPED",
             "chunks_inserted": 0,
