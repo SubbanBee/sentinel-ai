@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 from backend.database import db
+from backend.services.retrieval import retrieve_context
 
 
 @pytest.fixture
@@ -271,3 +272,76 @@ def test_security_events_are_separate_from_chunks(database):
         assert chunk_count == 0
     finally:
         connection.close()
+
+
+def test_insert_approved_chunks_and_retrieve_through_fts(database):
+    chunks = [
+        {
+            "content": "Sentinel AI uses retrieval augmented generation.",
+            "source": "AI_Introduction.pdf"
+        },
+        {
+            "content": "SQLite FTS5 supports full text search.",
+            "source": "Database_Guide.txt"
+        }
+    ]
+
+    inserted_ids = db.insert_knowledge_chunks(chunks)
+
+    assert len(inserted_ids) == 2
+    assert all(isinstance(chunk_id, int) for chunk_id in inserted_ids)
+    assert inserted_ids[0] != inserted_ids[1]
+
+    # Verify both chunks are stored correctly in SQLite.
+    connection = db.get_connection()
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, content, source
+            FROM knowledge_chunks
+            WHERE id IN (?, ?)
+            ORDER BY id
+            """,
+            inserted_ids
+        ).fetchall()
+
+        assert len(rows) == 2
+        assert [row["id"] for row in rows] == inserted_ids
+        assert rows[0]["content"] == chunks[0]["content"]
+        assert rows[0]["source"] == chunks[0]["source"]
+        assert rows[1]["content"] == chunks[1]["content"]
+        assert rows[1]["source"] == chunks[1]["source"]
+    finally:
+        connection.close()
+
+    # Verify both chunks are searchable through Bhagya's retrieval function.
+    first_results = retrieve_context("retrieval augmented generation")
+    second_results = retrieve_context("SQLite FTS5 full text search")
+
+    first_match = next(
+        (item for item in first_results if item["id"] == inserted_ids[0]),
+        None
+    )
+    second_match = next(
+        (item for item in second_results if item["id"] == inserted_ids[1]),
+        None
+    )
+
+    assert first_match is not None
+    assert first_match["content"] == chunks[0]["content"]
+    assert first_match["source"] == chunks[0]["source"]
+
+    assert second_match is not None
+    assert second_match["content"] == chunks[1]["content"]
+    assert second_match["source"] == chunks[1]["source"]
+
+
+def test_insert_knowledge_chunks_rejects_invalid_content(database):
+    with pytest.raises(ValueError):
+        db.insert_knowledge_chunks([
+            {"content": "   ", "source": "sample.pdf"}
+        ])
+
+
+def test_insert_knowledge_chunks_empty_list(database):
+    assert db.insert_knowledge_chunks([]) == []
