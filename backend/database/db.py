@@ -383,3 +383,59 @@ def get_security_events(limit: int = 100) -> list[dict]:
 
     finally:
         connection.close()
+
+def insert_knowledge_chunks(chunks: list[dict]) -> list[int]:
+    """
+    Insert multiple approved knowledge chunks in one transaction.
+
+    Each chunk must contain non-empty content and source strings.
+    Returns the automatically generated database IDs.
+    Approval must be enforced by the ingestion workflow.
+    """
+    if not isinstance(chunks, list):
+        raise ValueError("chunks must be a list")
+
+    if not chunks:
+        return []
+
+    validated_chunks = []
+
+    for chunk in chunks:
+        if not isinstance(chunk, dict):
+            raise ValueError("Each chunk must be a dictionary")
+
+        content = chunk.get("content")
+        source = chunk.get("source")
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Chunk content must be a non-empty string")
+
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("Chunk source must be a non-empty string")
+
+        validated_chunks.append((content.strip(), source.strip()))
+
+    connection = get_connection()
+
+    try:
+        with connection:
+            inserted_ids = []
+
+            for content, source in validated_chunks:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO knowledge_chunks (content, source)
+                    VALUES (?, ?)
+                    """,
+                    (content, source)
+                )
+                inserted_ids.append(cursor.lastrowid)
+
+        return inserted_ids
+
+    except sqlite3.Error:
+        logger.exception("Failed to insert knowledge chunks")
+        raise
+
+    finally:
+        connection.close()
