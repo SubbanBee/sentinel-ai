@@ -1,0 +1,42 @@
+﻿import logging
+
+from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
+
+from backend.database import db
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+@router.get("/api/security-logs")
+def get_security_logs(limit: int = Query(default=100, ge=1, le=500)):
+    """Retrieve recent security events."""
+
+    try:
+        logs = db.get_security_events(limit=limit)
+
+        return {
+            "success": True,
+            "data": {
+                "logs": logs
+            },
+            "error": None
+        }
+
+    except Exception:
+        logger.exception("Failed to retrieve security logs")
+
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "data": None,
+                "error": {
+                    "code": "SECURITY_LOGS_RETRIEVAL_FAILED",
+                    "message": "Unable to retrieve security logs.",
+                    "details": {}
+                }
+            }
+        )
