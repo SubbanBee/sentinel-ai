@@ -1,6 +1,6 @@
 ﻿import logging
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from backend.database import db
@@ -11,8 +11,23 @@ router = APIRouter()
 
 
 @router.get("/api/security-logs")
-def get_security_logs(limit: int = Query(default=100, ge=1, le=500)):
+def get_security_logs(limit: int = 100):
     """Retrieve recent security events."""
+
+    # Validate limit using the standard Sentinel AI error envelope.
+    if limit < 1 or limit > 500:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "success": False,
+                "data": None,
+                "error": {
+                    "code": "INVALID_INPUT",
+                    "message": "Limit must be between 1 and 500.",
+                    "details": {},
+                },
+            },
+        )
 
     try:
         logs = db.get_security_events(limit=limit)

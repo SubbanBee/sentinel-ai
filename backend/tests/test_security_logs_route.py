@@ -103,16 +103,20 @@ def test_get_security_logs_limit_boundaries(monkeypatch, limit):
     assert response.json()["success"] is True
 
 
-def test_get_security_logs_invalid_limit():
-    response = client.get("/api/security-logs?limit=0")
+@pytest.mark.parametrize("limit", [0, 501])
+def test_get_security_logs_invalid_limit(limit):
+    response = client.get(f"/api/security-logs?limit={limit}")
 
-    assert response.status_code == 422
-
-
-def test_get_security_logs_limit_above_maximum():
-    response = client.get("/api/security-logs?limit=501")
-
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert response.json() == {
+        "success": False,
+        "data": None,
+        "error": {
+            "code": "INVALID_INPUT",
+            "message": "Limit must be between 1 and 500.",
+            "details": {},
+        },
+    }
 
 
 def test_get_security_logs_database_error(monkeypatch):
