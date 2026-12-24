@@ -1,17 +1,15 @@
 ﻿import pytest
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.main import app
 from backend.routes import security_logs
 
 
-app = FastAPI()
-app.include_router(security_logs.router)
 client = TestClient(app)
 
 
-def test_get_security_logs_success(monkeypatch):
+def test_get_security_logs_integration_actual_app(monkeypatch):
     sample_logs = [
         {
             "id": 1,
@@ -21,40 +19,48 @@ def test_get_security_logs_success(monkeypatch):
             "risk_score": 65,
             "decision": "REVIEW",
             "findings": [],
-            "request_id": "test-123"
+            "request_id": "test-123",
         }
     ]
 
+    received = {}
+
     def mock_get_security_events(limit):
-        assert limit == 100
+        received["limit"] = limit
         return sample_logs
 
     monkeypatch.setattr(
         security_logs.db,
         "get_security_events",
-        mock_get_security_events
+        mock_get_security_events,
     )
 
     response = client.get("/api/security-logs")
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["success"] is True
-    assert body["data"]["logs"] == sample_logs
-    assert body["error"] is None
+    assert received["limit"] == 100
+    assert response.json() == {
+        "success": True,
+        "data": {"logs": sample_logs},
+        "error": None,
+    }
 
 
 def test_get_security_logs_empty(monkeypatch):
     monkeypatch.setattr(
         security_logs.db,
         "get_security_events",
-        lambda limit: []
+        lambda limit: [],
     )
 
     response = client.get("/api/security-logs")
 
     assert response.status_code == 200
-    assert response.json()["data"]["logs"] == []
+    assert response.json() == {
+        "success": True,
+        "data": {"logs": []},
+        "error": None,
+    }
 
 
 def test_get_security_logs_custom_limit(monkeypatch):
@@ -67,7 +73,7 @@ def test_get_security_logs_custom_limit(monkeypatch):
     monkeypatch.setattr(
         security_logs.db,
         "get_security_events",
-        mock_get_security_events
+        mock_get_security_events,
     )
 
     response = client.get("/api/security-logs?limit=25")
@@ -76,13 +82,36 @@ def test_get_security_logs_custom_limit(monkeypatch):
     assert received["limit"] == 25
 
 
+@pytest.mark.parametrize("limit", [1, 500])
+def test_get_security_logs_limit_boundaries(monkeypatch, limit):
+    received = {}
+
+    def mock_get_security_events(limit):
+        received["limit"] = limit
+        return []
+
+    monkeypatch.setattr(
+        security_logs.db,
+        "get_security_events",
+        mock_get_security_events,
+    )
+
+    response = client.get(f"/api/security-logs?limit={limit}")
+
+    assert response.status_code == 200
+    assert received["limit"] == limit
+    assert response.json()["success"] is True
+
+
 def test_get_security_logs_invalid_limit():
     response = client.get("/api/security-logs?limit=0")
+
     assert response.status_code == 422
 
 
 def test_get_security_logs_limit_above_maximum():
     response = client.get("/api/security-logs?limit=501")
+
     assert response.status_code == 422
 
 
@@ -93,13 +122,18 @@ def test_get_security_logs_database_error(monkeypatch):
     monkeypatch.setattr(
         security_logs.db,
         "get_security_events",
-        mock_get_security_events
+        mock_get_security_events,
     )
 
     response = client.get("/api/security-logs")
 
     assert response.status_code == 500
-    body = response.json()
-    assert body["success"] is False
-    assert body["data"] is None
-    assert body["error"]["code"] == "SECURITY_LOGS_RETRIEVAL_FAILED"
+    assert response.json() == {
+        "success": False,
+        "data": None,
+        "error": {
+            "code": "SECURITY_LOGS_RETRIEVAL_FAILED",
+            "message": "Unable to retrieve security logs.",
+            "details": {},
+        },
+    }
