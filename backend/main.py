@@ -8,6 +8,7 @@ from backend.database.db import initialize_database
 from backend.routes.scanner import router as scanner_router
 from backend.routes.documents import router as documents_router
 from backend.routes.chat import router as chat_router
+from backend.routes.security_logs import router as security_logs_router
 
 
 @asynccontextmanager
@@ -55,4 +56,4 @@ def health_check():
 app.include_router(scanner_router)
 app.include_router(documents_router)
 app.include_router(chat_router)
-
+app.include_router(security_logs_router)
