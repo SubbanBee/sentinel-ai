@@ -70,6 +70,16 @@ def capture_knowledge_ingestion(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def mock_security_event_logging(monkeypatch):
+    """Prevent route tests from writing to the real security database."""
+    monkeypatch.setattr(
+        documents,
+        "record_security_event",
+        lambda **kwargs: None,
+    )
+
+
+@pytest.fixture(autouse=True)
 def mock_security_dependencies(monkeypatch):
     """Mock security dependencies while testing the document API."""
     monkeypatch.setattr(

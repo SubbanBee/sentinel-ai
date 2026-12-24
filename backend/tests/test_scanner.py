@@ -2,9 +2,25 @@
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.routes import scanner
 
 
 client = TestClient(app)
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def mock_security_event_logging(monkeypatch):
+    """Prevent scanner tests from writing to the real security database."""
+    monkeypatch.setattr(
+        scanner,
+        "record_security_event",
+        lambda **kwargs: None,
+    )
+
+
 
 
 def test_safe_prompt():

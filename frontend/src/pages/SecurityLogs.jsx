@@ -245,7 +245,7 @@ function SecurityLogs() {
                                 <AlertCircle size={15} />
                                 <div>
                                   <strong>
-                                    {formatLabel(finding.category)}
+                                    {formatLabel(finding.category || finding.type)}
                                     {" · "}
                                     {formatLabel(finding.severity)}
                                   </strong>

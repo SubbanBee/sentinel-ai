@@ -10,6 +10,7 @@ from pypdf import PdfReader
 from backend.database import db
 from backend.security.document_scanner import scan_document
 from backend.security import pii_detector, policy_engine
+from backend.security.event_logger import record_security_event
 
 
 logger = logging.getLogger(__name__)
@@ -311,7 +312,16 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
         if classification == "MALICIOUS":
             decision = "BLOCK"
 
-        # 6. Only ALLOW documents can enter the knowledge base.
+        # 6. Record the final sanitized security decision.
+        record_security_event(
+            source="DOCUMENT",
+            classification=classification,
+            risk_score=risk_score,
+            decision=decision,
+            findings=combined_findings,
+        )
+
+        # 7. Only ALLOW documents can enter the knowledge base.
         ingestion_result = {
             "status": "SKIPPED",
             "chunks_inserted": 0,

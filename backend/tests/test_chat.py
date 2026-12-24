@@ -6,6 +6,16 @@ from fastapi.testclient import TestClient
 from backend.routes import chat
 
 
+@pytest.fixture(autouse=True)
+def mock_security_event_logging(monkeypatch):
+    """Prevent route tests from writing to the real security database."""
+    monkeypatch.setattr(
+        chat,
+        "record_security_event",
+        lambda **kwargs: None,
+    )
+
+
 app = FastAPI()
 app.include_router(chat.router)
 client = TestClient(app)

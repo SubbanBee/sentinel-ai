@@ -16,6 +16,23 @@ app.include_router(documents.router)
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def mock_security_event_logging(monkeypatch):
+    """Prevent regression tests from writing to the real security database."""
+    monkeypatch.setattr(
+        chat,
+        "record_security_event",
+        lambda **kwargs: None,
+    )
+    monkeypatch.setattr(
+        documents,
+        "record_security_event",
+        lambda **kwargs: None,
+    )
+
+
+
+
 def prompt_result(findings=None):
     findings = findings or []
 

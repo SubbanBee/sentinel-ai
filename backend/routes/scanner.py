@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.security.prompt_detector import detect_prompt_injection
 from backend.security.pii_detector import detect_pii
 from backend.security.policy_engine import evaluate_policy
+from backend.security.event_logger import record_security_event
 
 
 # --------------------------------------------------
@@ -104,7 +105,16 @@ def scan_prompt(request: PromptScanRequest):
         # PII detection alone does not mean the prompt is malicious.
         classification = detector_result["classification"]
 
-        # Step 6: Return standard success response.
+        # Step 6: Record a sanitized security event.
+        record_security_event(
+            source="PROMPT",
+            classification=classification,
+            risk_score=policy_result["risk_score"],
+            decision=policy_result["decision"],
+            findings=combined_findings,
+        )
+
+        # Step 7: Return standard success response.
         return {
             "success": True,
             "data": {

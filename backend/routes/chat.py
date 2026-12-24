@@ -11,6 +11,7 @@ from backend.security.prompt_detector import detect_prompt_injection
 from backend.security.pii_detector import detect_pii
 from backend.security.policy_engine import evaluate_policy
 from backend.security.groundedness import check_groundedness
+from backend.security.event_logger import record_security_event
 
 from backend.services.retrieval import retrieve_context
 from backend.services.llm_service import (
@@ -114,7 +115,16 @@ async def chat(request: Request):
 
         classification = prompt_result["classification"]
 
-        # 5. Stop REVIEW and BLOCK requests before retrieval or LLM calls.
+        # 5. Record the sanitized security decision.
+        record_security_event(
+            source="CHAT",
+            classification=classification,
+            risk_score=policy_result["risk_score"],
+            decision=decision,
+            findings=findings,
+        )
+
+        # 6. Stop REVIEW and BLOCK requests before retrieval or LLM calls.
         if decision == "BLOCK":
             return success_response({
                 "conversation_id": conversation_id,
