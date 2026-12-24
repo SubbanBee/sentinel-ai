@@ -592,17 +592,6 @@ def test_invalid_classification(invalid_classification, database):
         db.save_security_event(event)
 
 
-@pytest.mark.parametrize(
-    "invalid_classification",
-    ["UNKNOWN", "safe", "", None, 123]
-)
-def test_invalid_classification(invalid_classification, database):
-    event = sample_event()
-    event["classification"] = invalid_classification
-
-    with pytest.raises(ValueError):
-        db.save_security_event(event)
-
 
 @pytest.mark.parametrize(
     "invalid_decision",
