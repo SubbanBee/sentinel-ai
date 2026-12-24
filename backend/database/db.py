@@ -15,7 +15,9 @@ Retrieval modules should only read/search knowledge chunks.
 import json
 import logging
 import os
+import re
 import sqlite3
+import uuid
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,8 +26,11 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
 ALLOWED_SOURCES = {"PROMPT", "DOCUMENT", "CHAT"}
+
+ALLOWED_CLASSIFICATIONS = {"SAFE", "SUSPICIOUS", "MALICIOUS"}
+ALLOWED_DECISIONS = {"ALLOW", "REVIEW", "BLOCK"}
+ALLOWED_SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW"}
 
 
 def _rebuild_fts5_index(connection: sqlite3.Connection) -> None:
@@ -229,8 +234,8 @@ def save_security_event(event: dict) -> int:
     """
     Validate and save one security event.
 
-    Callers must provide sanitized findings. Never pass raw prompts,
-    complete documents, API keys, or unmasked PII in event descriptions.
+    Only safe security metadata is stored. Raw user content and PII
+    are never persisted in findings.
     """
     if not isinstance(event, dict):
         raise ValueError("event must be a dictionary")
@@ -242,15 +247,25 @@ def save_security_event(event: dict) -> int:
     findings = event.get("findings", [])
     request_id = event.get("request_id")
 
-    if source not in ALLOWED_SOURCES:
+    # Validate source
+    if not isinstance(source, str) or source not in ALLOWED_SOURCES:
         raise ValueError("Invalid event source")
 
-    if not isinstance(classification, str) or not classification.strip():
-        raise ValueError("classification must be a non-empty string")
+    # Strict classification allowlist
+    if (
+        not isinstance(classification, str)
+        or classification not in ALLOWED_CLASSIFICATIONS
+    ):
+        raise ValueError("Invalid event classification")
 
-    if not isinstance(decision, str) or not decision.strip():
-        raise ValueError("decision must be a non-empty string")
+    # Strict decision allowlist
+    if (
+        not isinstance(decision, str)
+        or decision not in ALLOWED_DECISIONS
+    ):
+        raise ValueError("Invalid event decision")
 
+    # Validate risk score
     if (
         isinstance(risk_score, bool)
         or not isinstance(risk_score, int)
@@ -258,19 +273,49 @@ def save_security_event(event: dict) -> int:
     ):
         raise ValueError("risk_score must be an integer between 0 and 100")
 
+    # Validate findings structure
     if not isinstance(findings, list):
         raise ValueError("findings must be a list")
 
     if not all(isinstance(item, dict) for item in findings):
         raise ValueError("Each finding must be a dictionary")
 
-    if request_id is not None and not isinstance(request_id, str):
+    # Database-level findings sanitization
+    sanitized_findings = []
+
+    for finding in findings:
+        safe_finding = {}
+
+        for key in ("category", "type"):
+            value = finding.get(key)
+
+            if (
+                isinstance(value, str)
+                and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value)
+            ):
+                safe_finding[key] = value.upper()
+
+        severity = finding.get("severity")
+
+        if isinstance(severity, str):
+            severity = severity.upper()
+
+            if severity in ALLOWED_SEVERITIES:
+                safe_finding["severity"] = severity
+
+        if safe_finding:
+            sanitized_findings.append(safe_finding)
+
+    # Generate request ID when missing
+    if request_id is None:
+        request_id = str(uuid.uuid4())
+    elif not isinstance(request_id, str):
         raise ValueError("request_id must be a string or None")
 
-    try:
-        findings_json = json.dumps(findings, ensure_ascii=False)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("findings must contain JSON-compatible values") from exc
+    findings_json = json.dumps(
+        sanitized_findings,
+        ensure_ascii=False
+    )
 
     created_at = (
         datetime.now(timezone.utc)
@@ -302,7 +347,7 @@ def save_security_event(event: dict) -> int:
                     risk_score,
                     decision,
                     findings_json,
-                    request_id
+                    request_id,
                 )
             )
 

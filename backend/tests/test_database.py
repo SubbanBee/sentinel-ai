@@ -3,7 +3,7 @@
 import sqlite3
 
 import pytest
-
+import uuid
 from backend.database import db
 from backend.services.retrieval import retrieve_context
 
@@ -137,6 +137,15 @@ def test_invalid_findings(database):
 
     with pytest.raises(ValueError):
         db.save_security_event(event)
+
+
+def test_invalid_finding_item(database):
+    event = sample_event()
+    event["findings"] = ["not a dictionary"]
+
+    with pytest.raises(ValueError):
+        db.save_security_event(event)
+
 
 
 def test_parameterized_event_values(database):
@@ -571,3 +580,79 @@ def test_insert_knowledge_chunks_rejects_invalid_content(database):
 
 def test_insert_knowledge_chunks_empty_list(database):
     assert db.insert_knowledge_chunks([]) == []
+@pytest.mark.parametrize(
+    "invalid_classification",
+    ["UNKNOWN", "safe", "", None, 123]
+)
+def test_invalid_classification(invalid_classification, database):
+    event = sample_event()
+    event["classification"] = invalid_classification
+
+    with pytest.raises(ValueError):
+        db.save_security_event(event)
+
+
+@pytest.mark.parametrize(
+    "invalid_classification",
+    ["UNKNOWN", "safe", "", None, 123]
+)
+def test_invalid_classification(invalid_classification, database):
+    event = sample_event()
+    event["classification"] = invalid_classification
+
+    with pytest.raises(ValueError):
+        db.save_security_event(event)
+
+
+@pytest.mark.parametrize(
+    "invalid_decision",
+    ["UNKNOWN", "allow", "", None, 123]
+)
+def test_invalid_decision(invalid_decision, database):
+    event = sample_event()
+    event["decision"] = invalid_decision
+
+    with pytest.raises(ValueError):
+        db.save_security_event(event)
+
+
+def test_database_sanitizes_findings_before_storage(database):
+    event = sample_event()
+
+    event["findings"] = [
+        {
+            "category": "PROMPT_INJECTION",
+            "severity": "HIGH",
+            "description": "Sensitive user content",
+            "masked_value": "user@example.com",
+            "extra_data": "must_not_be_saved",
+        }
+    ]
+
+    db.save_security_event(event)
+
+    saved_events = db.get_security_events()
+
+    assert saved_events[0]["findings"] == [
+        {
+            "category": "PROMPT_INJECTION",
+            "severity": "HIGH",
+        }
+    ]
+
+    assert "Sensitive user content" not in str(saved_events)
+    assert "user@example.com" not in str(saved_events)
+    assert "must_not_be_saved" not in str(saved_events)
+
+
+def test_database_generates_request_id_when_missing(database):
+    event = sample_event()
+    event["request_id"] = None
+
+    db.save_security_event(event)
+
+    saved_events = db.get_security_events()
+    request_id = saved_events[0]["request_id"]
+
+    assert isinstance(request_id, str)
+    assert str(uuid.UUID(request_id)) == request_id

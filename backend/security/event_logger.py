@@ -1,5 +1,6 @@
 ﻿import logging
 import re
+import uuid
 
 from backend.database import db
 
@@ -49,17 +50,20 @@ def record_security_event(
     risk_score: int,
     decision: str,
     findings: list[dict],
+    request_id: str | None = None,
 ) -> None:
     """Save a sanitized event without interrupting the original request."""
 
     try:
+        if request_id is None:
+            request_id = str(uuid.uuid4())
         db.save_security_event({
             "source": source,
             "classification": classification,
             "risk_score": risk_score,
             "decision": decision,
             "findings": sanitize_findings(findings),
-            "request_id": None,
+            "request_id": request_id,
         })
 
     except Exception:
