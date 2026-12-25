@@ -76,3 +76,60 @@ def test_invalid_input():
     result = check_groundedness(None, "Some context.")
 
     assert result["status"] == "NOT_EVALUATED"
+
+def test_multiple_statements():
+    result = check_groundedness(
+        "Python is popular. Java is also popular. Rust is new.",
+        "Python is popular. Java is also popular."
+    )
+
+    assert result["status"] == "PARTIALLY_SUPPORTED"
+    assert result["unsupported_claims"] == ["Rust is new."]
+
+
+def test_numbered_claims():
+    result = check_groundedness(
+        "1. Python is popular.\n2. Java is popular.",
+        "Python is popular. Java is popular."
+    )
+
+    assert result["status"] == "SUPPORTED"
+    assert result["unsupported_claims"] == []
+
+
+def test_bulleted_claims():
+    result = check_groundedness(
+        "- Python is popular.\n- Java is popular.",
+        "Python is popular. Java is popular."
+    )
+
+    assert result["status"] == "SUPPORTED"
+    assert result["unsupported_claims"] == []
+
+
+def test_punctuation_is_preserved_in_claims():
+    result = check_groundedness(
+        "Python is popular! Java is useful?",
+        "Python is popular!"
+    )
+
+    assert result["status"] == "PARTIALLY_SUPPORTED"
+    assert result["unsupported_claims"] == ["Java is useful?"]
+
+
+def test_partial_support_with_numbered_claims():
+    result = check_groundedness(
+        "1. Python is popular.\n2. Python was created in 2020.",
+        "Python is popular."
+    )
+
+    assert result["status"] == "PARTIALLY_SUPPORTED"
+    assert result["unsupported_claims"] == [
+        "Python was created in 2020."
+    ]
+
+
+def test_whitespace_answer():
+    result = check_groundedness("   ", "Some context.")
+
+    assert result["status"] == "NOT_EVALUATED"
