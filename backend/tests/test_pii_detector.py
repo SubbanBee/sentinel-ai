@@ -71,3 +71,67 @@ def test_invalid_input():
         "detected": False,
         "findings": []
     }
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    "phone",
+    [
+        "9876543210",
+        "98765 43210",
+        "987-654-3210",
+        "987.654.3210",
+        "(987) 654-3210",
+        "+91 98765 43210",
+        "+1 (415) 555-2671",
+    ],
+)
+def test_phone_number_formats_are_detected(phone):
+    result = detect_pii(f"Contact: {phone}")
+
+    assert result["detected"] is True
+    assert any(
+        finding["type"] == "PHONE"
+        for finding in result["findings"]
+    )
+
+
+def test_phone_like_digits_inside_email_are_not_detected_separately():
+    email = "9876543210@example.com"
+
+    result = detect_pii(email)
+
+    assert result["detected"] is True
+    assert len(result["findings"]) == 1
+    assert result["findings"][0]["type"] == "EMAIL"
+    assert email not in str(result)
+
+
+def test_email_and_phone_are_both_masked():
+    email = "dhanu@example.com"
+    phone = "9876543210"
+
+    result = detect_pii(f"Email: {email}, Phone: {phone}")
+
+    assert len(result["findings"]) == 2
+
+    for finding in result["findings"]:
+        assert finding["severity"] == "MEDIUM"
+
+    assert email not in str(result)
+    assert phone not in str(result)
+
+
+def test_original_email_is_not_returned():
+    email = "dhanu@example.com"
+    result = detect_pii(email)
+
+    assert email not in str(result)
+
+
+def test_original_phone_is_not_returned():
+    phone = "9876543210"
+    result = detect_pii(phone)
+
+    assert phone not in str(result)

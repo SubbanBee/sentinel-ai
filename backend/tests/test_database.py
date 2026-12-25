@@ -571,3 +571,95 @@ def test_insert_knowledge_chunks_rejects_invalid_content(database):
 
 def test_insert_knowledge_chunks_empty_list(database):
     assert db.insert_knowledge_chunks([]) == []
+
+def test_fts_initializes_existing_knowledge_chunks(tmp_path, monkeypatch):
+    test_path = tmp_path / "existing_chunks.db"
+    monkeypatch.setenv("DATABASE_PATH", str(test_path))
+
+    connection = db.get_connection()
+    try:
+        connection.execute("""
+            CREATE TABLE knowledge_chunks (
+                id INTEGER PRIMARY KEY,
+                content TEXT NOT NULL,
+                source TEXT NOT NULL
+            )
+        """)
+        connection.executemany(
+            """
+            INSERT INTO knowledge_chunks (id, content, source)
+            VALUES (?, ?, ?)
+            """,
+            [
+                (1, "Existing Sentinel security documentation", "old.txt"),
+                (2, "Existing database retrieval documentation", "old.txt"),
+            ],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize_database()
+
+    connection = db.get_connection()
+    try:
+        results = connection.execute("""
+            SELECT rowid
+            FROM knowledge_chunks_fts
+            WHERE knowledge_chunks_fts MATCH ?
+        """, ("security",)).fetchall()
+
+        assert len(results) == 1
+        assert results[0]["rowid"] == 1
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    "classification",
+    ["SAFE", "SUSPICIOUS", "MALICIOUS"]
+)
+def test_valid_classifications_are_accepted(database, classification):
+    event = sample_event()
+    event["classification"] = classification
+
+    event_id = db.save_security_event(event)
+
+    assert event_id > 0
+
+
+@pytest.mark.parametrize(
+    "decision",
+    ["ALLOW", "REVIEW", "BLOCK"]
+)
+def test_valid_decisions_are_accepted(database, decision):
+    event = sample_event()
+    event["decision"] = decision
+
+    event_id = db.save_security_event(event)
+
+    assert event_id > 0
+
+
+@pytest.mark.parametrize(
+    "classification",
+    ["UNKNOWN", "safe", "", " ", None, 123, True]
+)
+def test_invalid_classifications_are_rejected(database, classification):
+    event = sample_event()
+    event["classification"] = classification
+
+    with pytest.raises(ValueError):
+        db.save_security_event(event)
+
+
+@pytest.mark.parametrize(
+    "decision",
+    ["UNKNOWN", "allow", "", " ", None, 123, True]
+)
+def test_invalid_decisions_are_rejected(database, decision):
+    event = sample_event()
+    event["decision"] = decision
+
+    with pytest.raises(ValueError):
+        db.save_security_event(event)

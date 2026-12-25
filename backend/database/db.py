@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 ALLOWED_SOURCES = {"PROMPT", "DOCUMENT", "CHAT"}
+ALLOWED_CLASSIFICATIONS = {"SAFE", "SUSPICIOUS", "MALICIOUS"}
+ALLOWED_DECISIONS = {"ALLOW", "REVIEW", "BLOCK"}
 
 
 def _rebuild_fts5_index(connection: sqlite3.Connection) -> None:
@@ -245,11 +247,17 @@ def save_security_event(event: dict) -> int:
     if source not in ALLOWED_SOURCES:
         raise ValueError("Invalid event source")
 
-    if not isinstance(classification, str) or not classification.strip():
-        raise ValueError("classification must be a non-empty string")
+    if (
+        not isinstance(classification, str)
+        or classification not in ALLOWED_CLASSIFICATIONS
+    ):
+        raise ValueError("Invalid event classification")
 
-    if not isinstance(decision, str) or not decision.strip():
-        raise ValueError("decision must be a non-empty string")
+    if (
+        not isinstance(decision, str)
+        or decision not in ALLOWED_DECISIONS
+    ):
+        raise ValueError("Invalid event decision")
 
     if (
         isinstance(risk_score, bool)
