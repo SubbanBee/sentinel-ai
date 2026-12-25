@@ -1,4 +1,5 @@
-"""Configurable OpenAI and Gemini LLM service."""
+
+"""Configurable OpenAI, Gemini, and Groq LLM service."""
 
 import logging
 import os
@@ -31,16 +32,24 @@ def _get_settings():
     """Read and validate LLM settings from environment variables."""
 
     provider = os.getenv("LLM_PROVIDER", "").strip().lower()
-    api_key = os.getenv("LLM_API_KEY", "").strip()
     model = os.getenv("LLM_MODEL", "").strip()
 
-    if provider not in {"openai", "gemini"}:
+    if provider not in {"openai", "gemini", "groq"}:
         raise LLMConfigurationError(
-            "LLM_PROVIDER must be either 'openai' or 'gemini'."
+            "LLM_PROVIDER must be 'openai', 'gemini', or 'groq'."
         )
 
+    if provider == "groq":
+        api_key = os.getenv("GROQ_API_KEY", "").strip()
+        key_name = "GROQ_API_KEY"
+    else:
+        api_key = os.getenv("LLM_API_KEY", "").strip()
+        key_name = "LLM_API_KEY"
+
     if not api_key:
-        raise LLMConfigurationError("LLM_API_KEY is not configured.")
+        raise LLMConfigurationError(
+            f"{key_name} is not configured."
+        )
 
     if not model:
         raise LLMConfigurationError("LLM_MODEL is not configured.")
@@ -97,6 +106,36 @@ def _generate_gemini(api_key: str, model: str, user_input: str) -> str:
     return response.text or ""
 
 
+def _generate_groq(api_key: str, model: str, user_input: str) -> str:
+    """Generate an answer using Groq's OpenAI-compatible API."""
+
+    from openai import OpenAI
+
+    client = OpenAI(
+        api_key=api_key,
+        base_url="https://api.groq.com/openai/v1",
+    )
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {
+                "role": "system",
+                "content": SYSTEM_INSTRUCTIONS,
+            },
+            {
+                "role": "user",
+                "content": user_input,
+            },
+        ],
+    )
+
+    if not response.choices:
+        return ""
+
+    return response.choices[0].message.content or ""
+
+
 def generate_answer(prompt: str, context: str) -> str:
     """
     Generate an answer using the configured LLM provider.
@@ -110,7 +149,7 @@ def generate_answer(prompt: str, context: str) -> str:
 
     Raises:
         ValueError: If prompt or context has an invalid type or prompt is empty.
-        LLMConfigurationError: If provider configuration is invalid.
+        LLMConfigurationError: If provider configuration is missing or invalid.
         LLMProviderError: If the provider request fails.
     """
 
@@ -126,11 +165,15 @@ def generate_answer(prompt: str, context: str) -> str:
     try:
         if provider == "openai":
             answer = _generate_openai(api_key, model, user_input)
-        else:
+        elif provider == "gemini":
             answer = _generate_gemini(api_key, model, user_input)
+        else:
+            answer = _generate_groq(api_key, model, user_input)
 
         if not isinstance(answer, str) or not answer.strip():
-            raise LLMProviderError("The LLM provider returned an empty response.")
+            raise LLMProviderError(
+                "The LLM provider returned an empty response."
+            )
 
         return answer.strip()
 

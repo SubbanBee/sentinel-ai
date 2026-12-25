@@ -1,3 +1,6 @@
+
+from types import SimpleNamespace
+
 import pytest
 
 from backend.services import llm_service
@@ -17,9 +20,7 @@ def test_openai_provider_selected(configure_openai, monkeypatch):
         assert "What is AI?" in user_input
         return "AI is artificial intelligence."
 
-    monkeypatch.setattr(
-        llm_service, "_generate_openai", mock_openai
-    )
+    monkeypatch.setattr(llm_service, "_generate_openai", mock_openai)
 
     result = llm_service.generate_answer(
         "What is AI?",
@@ -37,13 +38,92 @@ def test_gemini_provider_selected(monkeypatch):
     def mock_gemini(api_key, model, user_input):
         return "Gemini test response."
 
-    monkeypatch.setattr(
-        llm_service, "_generate_gemini", mock_gemini
-    )
+    monkeypatch.setattr(llm_service, "_generate_gemini", mock_gemini)
 
     result = llm_service.generate_answer("Hello", "Test context")
 
     assert result == "Gemini test response."
+
+
+def test_groq_provider_selected(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setenv("LLM_MODEL", "openai/gpt-oss-20b")
+
+    def mock_groq(api_key, model, user_input):
+        assert api_key == "test-groq-key"
+        assert model == "openai/gpt-oss-20b"
+        assert "What is AI?" in user_input
+        return "Groq test response."
+
+    monkeypatch.setattr(llm_service, "_generate_groq", mock_groq)
+
+    result = llm_service.generate_answer(
+        "What is AI?",
+        "AI is artificial intelligence."
+    )
+
+    assert result == "Groq test response."
+
+
+def test_groq_uses_dedicated_api_key(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("LLM_API_KEY", "wrong-generic-key")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_MODEL", "openai/gpt-oss-20b")
+
+    with pytest.raises(llm_service.LLMConfigurationError) as error:
+        llm_service.generate_answer("Hello", "Context")
+
+    assert "GROQ_API_KEY" in str(error.value)
+
+
+def test_groq_uses_openai_compatible_endpoint(monkeypatch):
+    captured = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured["request"] = kwargs
+
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="Mocked Groq response."
+                        )
+                    )
+                ]
+            )
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured["client"] = kwargs
+            self.chat = SimpleNamespace(
+                completions=FakeCompletions()
+            )
+
+    monkeypatch.setattr("openai.OpenAI", FakeClient)
+
+    result = llm_service._generate_groq(
+        "mock-groq-key",
+        "openai/gpt-oss-20b",
+        "Test question and context"
+    )
+
+    assert result == "Mocked Groq response."
+
+    assert captured["client"]["api_key"] == "mock-groq-key"
+    assert (
+        captured["client"]["base_url"]
+        == "https://api.groq.com/openai/v1"
+    )
+
+    request = captured["request"]
+
+    assert request["model"] == "openai/gpt-oss-20b"
+    assert request["messages"][0]["role"] == "system"
+    assert request["messages"][1]["role"] == "user"
+    assert request["messages"][1]["content"] == "Test question and context"
 
 
 def test_invalid_provider(monkeypatch):
@@ -87,9 +167,7 @@ def test_provider_failure(configure_openai, monkeypatch):
     def mock_failure(api_key, model, user_input):
         raise RuntimeError("Simulated provider failure")
 
-    monkeypatch.setattr(
-        llm_service, "_generate_openai", mock_failure
-    )
+    monkeypatch.setattr(llm_service, "_generate_openai", mock_failure)
 
     with pytest.raises(llm_service.LLMProviderError) as error:
         llm_service.generate_answer("Hello", "Context")
@@ -99,7 +177,8 @@ def test_provider_failure(configure_openai, monkeypatch):
 
 def test_empty_provider_response(configure_openai, monkeypatch):
     monkeypatch.setattr(
-        llm_service, "_generate_openai",
+        llm_service,
+        "_generate_openai",
         lambda api_key, model, user_input: "   "
     )
 
@@ -109,7 +188,8 @@ def test_empty_provider_response(configure_openai, monkeypatch):
 
 def test_answer_is_stripped(configure_openai, monkeypatch):
     monkeypatch.setattr(
-        llm_service, "_generate_openai",
+        llm_service,
+        "_generate_openai",
         lambda api_key, model, user_input: "  Test answer  "
     )
 
