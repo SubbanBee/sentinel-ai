@@ -244,6 +244,10 @@ def save_security_event(event: dict) -> int:
     findings = event.get("findings", [])
     request_id = event.get("request_id")
 
+    # Validate the type before checking set membership.
+    if not isinstance(source, str):
+        raise TypeError("source must be a string")
+
     if source not in ALLOWED_SOURCES:
         raise ValueError("Invalid event source")
 

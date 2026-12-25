@@ -130,6 +130,18 @@ def test_invalid_source(database):
     with pytest.raises(ValueError):
         db.save_security_event(event)
 
+@pytest.mark.parametrize(
+    "invalid_source",
+    [None, 123, [], {}, True],
+    ids=["none", "integer", "list", "dictionary", "boolean"],
+)
+def test_non_string_source_is_rejected(database, invalid_source):
+    event = sample_event()
+    event["source"] = invalid_source
+
+    with pytest.raises(TypeError, match="source must be a string"):
+        db.save_security_event(event)
+
 
 def test_invalid_findings(database):
     event = sample_event()
