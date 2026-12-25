@@ -40,12 +40,13 @@ def check_groundedness(answer: str, context: str) -> dict:
     Score remains None because exact text matching is not a
     defensible measure of semantic confidence.
     """
-    if (
-        not isinstance(answer, str)
-        or not answer.strip()
-        or not isinstance(context, str)
-        or not context.strip()
-    ):
+    if not isinstance(answer, str):
+        raise TypeError("answer must be a string")
+
+    if not isinstance(context, str):
+        raise TypeError("context must be a string")
+
+    if not answer.strip() or not context.strip():
         return {
             "status": "NOT_EVALUATED",
             "score": None,

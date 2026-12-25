@@ -52,7 +52,10 @@ def detect_pii(text: str) -> dict:
     Returns only masked values. Does not classify the entire
     request as safe or malicious.
     """
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+
+    if not text.strip():
         return {
             "detected": False,
             "findings": []
@@ -67,7 +70,8 @@ def detect_pii(text: str) -> dict:
         findings.append({
             "type": "EMAIL",
             "masked_value": _mask_email(match.group()),
-            "severity": "MEDIUM"
+            "severity": "MEDIUM",
+            "description": "Email address detected"
         })
 
     for match in PHONE_PATTERN.finditer(text):
@@ -90,7 +94,8 @@ def detect_pii(text: str) -> dict:
         findings.append({
             "type": "PHONE",
             "masked_value": _mask_phone(phone),
-            "severity": "MEDIUM"
+            "severity": "MEDIUM",
+            "description": "Phone number detected"
         })
 
     return {
