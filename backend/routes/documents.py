@@ -133,7 +133,6 @@ def redact_pii(text: str) -> str:
                 (start, end, "[REDACTED_PHONE]")
             )
 
-    # Replace from right to left so earlier positions remain valid.
     redacted_text = text
 
     for start, end, replacement in sorted(
@@ -227,6 +226,19 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
                 "Invalid document scanner response",
             )
 
+        # MALICIOUS classification must contain a HIGH finding.
+        if classification == "MALICIOUS" and not any(
+            isinstance(finding, dict)
+            and isinstance(finding.get("severity"), str)
+            and finding["severity"].upper() == "HIGH"
+            for finding in document_findings
+        ):
+            return error_response(
+                500,
+                "PROCESSING_ERROR",
+                "Invalid document scanner response",
+            )
+
         # 2. PII detection.
         if not callable(getattr(pii_detector, "detect_pii", None)):
             return error_response(
@@ -274,7 +286,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
         # 3. Combine document and PII findings.
         combined_findings = document_findings + pii_findings
 
-        # 4. Shared Policy Engine makes the initial decision.
+        # 4. Policy Engine is the only decision-maker.
         if not callable(getattr(policy_engine, "evaluate_policy", None)):
             return error_response(
                 503,
@@ -306,13 +318,7 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
                 "Invalid policy decision or risk score",
             )
 
-        # 5. Security override:
-        # MALICIOUS documents must NEVER be ingested,
-        # even if the Policy Engine returns ALLOW.
-        if classification == "MALICIOUS":
-            decision = "BLOCK"
-
-        # 6. Record the final sanitized security decision.
+        # 5. Record the Policy Engine's decision.
         record_security_event(
             source="DOCUMENT",
             classification=classification,
@@ -321,16 +327,14 @@ async def scan_uploaded_document(file: UploadFile = File(...)):
             findings=combined_findings,
         )
 
-        # 7. Only ALLOW documents can enter the knowledge base.
+        # 6. Only ALLOW documents can enter the knowledge base.
         ingestion_result = {
             "status": "SKIPPED",
             "chunks_inserted": 0,
         }
 
         if decision == "ALLOW":
-            # Redact original document text before chunking.
             redacted_text = redact_pii(text)
-
             chunks_text = split_into_chunks(redacted_text)
 
             knowledge_chunks = [
