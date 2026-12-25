@@ -1,4 +1,5 @@
-#Dhanu
+import pytest
+
 
 from backend.security.pii_detector import detect_pii
 
@@ -39,67 +40,57 @@ def test_detect_both_email_and_phone():
 
 def test_no_pii_found():
     result = detect_pii("Hello, how are you?")
-
-    assert result == {
-        "detected": False,
-        "findings": []
-    }
+    assert result == {"detected": False, "findings": []}
 
 
 def test_empty_input():
-    result = detect_pii("")
-
-    assert result == {
-        "detected": False,
-        "findings": []
-    }
+    assert detect_pii("") == {"detected": False, "findings": []}
 
 
 def test_whitespace_input():
-    result = detect_pii("   ")
+    assert detect_pii("   ") == {"detected": False, "findings": []}
 
-    assert result == {
-        "detected": False,
-        "findings": []
+
+@pytest.mark.parametrize("invalid_input", [
+    None, 123, ["dhanu@example.com"],
+    {"email": "dhanu@example.com"}, True,
+])
+def test_non_string_input_raises_type_error(invalid_input):
+    with pytest.raises(TypeError):
+        detect_pii(invalid_input)
+
+
+@pytest.mark.parametrize("text, expected_type", [
+    ("Contact dhanu@example.com", "EMAIL"),
+    ("Call 9876543210", "PHONE"),
+])
+def test_findings_contain_required_fields(text, expected_type):
+    result = detect_pii(text)
+    finding = next(
+        item for item in result["findings"]
+        if item["type"] == expected_type
+    )
+
+    assert set(finding) == {
+        "type", "masked_value", "severity", "description"
     }
+    assert finding["description"]
+    assert finding["severity"] == "MEDIUM"
 
 
-def test_invalid_input():
-    result = detect_pii(None)
-
-    assert result == {
-        "detected": False,
-        "findings": []
-    }
-
-import pytest
-
-
-@pytest.mark.parametrize(
-    "phone",
-    [
-        "9876543210",
-        "98765 43210",
-        "987-654-3210",
-        "987.654.3210",
-        "(987) 654-3210",
-        "+91 98765 43210",
-        "+1 (415) 555-2671",
-    ],
-)
+@pytest.mark.parametrize("phone", [
+    "9876543210", "98765 43210", "987-654-3210",
+    "987.654.3210", "(987) 654-3210",
+    "+91 98765 43210", "+1 (415) 555-2671",
+])
 def test_phone_number_formats_are_detected(phone):
     result = detect_pii(f"Contact: {phone}")
-
     assert result["detected"] is True
-    assert any(
-        finding["type"] == "PHONE"
-        for finding in result["findings"]
-    )
+    assert any(f["type"] == "PHONE" for f in result["findings"])
 
 
 def test_phone_like_digits_inside_email_are_not_detected_separately():
     email = "9876543210@example.com"
-
     result = detect_pii(email)
 
     assert result["detected"] is True
@@ -111,11 +102,9 @@ def test_phone_like_digits_inside_email_are_not_detected_separately():
 def test_email_and_phone_are_both_masked():
     email = "dhanu@example.com"
     phone = "9876543210"
-
     result = detect_pii(f"Email: {email}, Phone: {phone}")
 
     assert len(result["findings"]) == 2
-
     for finding in result["findings"]:
         assert finding["severity"] == "MEDIUM"
 
@@ -125,13 +114,9 @@ def test_email_and_phone_are_both_masked():
 
 def test_original_email_is_not_returned():
     email = "dhanu@example.com"
-    result = detect_pii(email)
-
-    assert email not in str(result)
+    assert email not in str(detect_pii(email))
 
 
 def test_original_phone_is_not_returned():
     phone = "9876543210"
-    result = detect_pii(phone)
-
-    assert phone not in str(result)
+    assert phone not in str(detect_pii(phone))
